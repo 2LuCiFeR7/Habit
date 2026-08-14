@@ -64,7 +64,7 @@ export default function Stats({ habits, weekDates, todayStr }) {
           <div className="progress-bar-container">
             <div
               className="progress-bar-fill"
-              style={{ width: `${weeklyProgressPct}%` }}
+              style={{ transform: `scaleX(${weeklyProgressPct / 100})` }}
             ></div>
           </div>
         </div>
