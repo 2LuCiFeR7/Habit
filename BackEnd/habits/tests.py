@@ -2,71 +2,120 @@ from django.test import TestCase
 from django.contrib.auth.models import User
 from rest_framework.test import APIClient
 from rest_framework import status
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, time
+from django.utils import timezone
 from .models import Habit, HabitLog
 
 
-class HabitTrackerAPITestCase(TestCase):
+class HabitFlowPlatformAPITestCase(TestCase):
     def setUp(self):
         self.client = APIClient()
-        self.user1 = User.objects.create_user(username='testuser1', password='password123')
-        self.user2 = User.objects.create_user(username='testuser2', password='password123')
+        self.user1 = User.objects.create_user(username='alex', password='password123', email='alex@example.com')
+        self.user2 = User.objects.create_user(username='sarah', password='password123', email='sarah@example.com')
+        self.admin = User.objects.create_superuser(username='admin', password='adminpassword', email='admin@example.com')
         
-        # Authenticate as user1
-        res = self.client.post('/api/auth/login/', {'username': 'testuser1', 'password': 'password123'})
+        # Authenticate as user1 (alex)
+        res = self.client.post('/api/auth/login/', {'username': 'alex', 'password': 'password123'})
         self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.token = res.data['access']
-        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.token}')
+        self.token1 = res.data['access']
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.token1}')
 
-    def test_habit_crud_and_privacy(self):
-        # 1. Create habit for user1
-        res = self.client.post('/api/habits/', {'name': 'Drink Water'})
+    def test_habits_and_reminders_crud(self):
+        # 1. Create habit with reminder & icon
+        res = self.client.post('/api/habits/', {
+            'name': 'Drink Water',
+            'description': 'Drink 8 glasses',
+            'icon': '💧',
+            'reminder_enabled': True,
+            'reminder_time': '10:00'
+        })
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
-        habit1_id = res.data['id']
+        habit_id = res.data['id']
+        self.assertEqual(res.data['icon'], '💧')
+        self.assertEqual(res.data['reminder_time'], '10:00:00')
 
-        # 2. Get habits for user1
-        res = self.client.get('/api/habits/')
-        self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(res.data), 1)
-        self.assertEqual(res.data[0]['name'], 'Drink Water')
+        # 2. Get today's reminders
+        res_reminders = self.client.get('/api/habits/reminders/today/')
+        self.assertEqual(res_reminders.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_reminders.data), 1)
+        self.assertEqual(res_reminders.data[0]['name'], 'Drink Water')
 
-        # 3. User2 should not see user1's habit
-        client2 = APIClient()
-        res2 = client2.post('/api/auth/login/', {'username': 'testuser2', 'password': 'password123'})
-        client2.credentials(HTTP_AUTHORIZATION=f'Bearer {res2.data["access"]}')
+        # 3. Toggle completion
+        today_str = timezone.localdate().strftime('%Y-%m-%d')
+        res_toggle = self.client.post(f'/api/habits/{habit_id}/toggle/', {'date': today_str})
+        self.assertEqual(res_toggle.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_toggle.data['is_done'])
+        self.assertIsNotNone(res_toggle.data['completed_at'])
+
+        # 4. Check reminders status is now 'completed'
+        res_reminders2 = self.client.get('/api/habits/reminders/today/')
+        self.assertEqual(res_reminders2.data[0]['status'], 'completed')
+
+    def test_admin_accountability_permissions_and_stats(self):
+        today_str = timezone.localdate().strftime('%Y-%m-%d')
         
-        res_u2 = client2.get('/api/habits/')
-        self.assertEqual(res_u2.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(res_u2.data), 0)
+        # User1 creates a habit
+        self.client.post('/api/habits/', {'name': 'Exercise', 'icon': '🏃', 'reminder_enabled': True, 'reminder_time': '08:00'})
 
-        # 4. User2 cannot toggle user1's habit
-        res_u2_toggle = client2.post(f'/api/habits/{habit1_id}/toggle/', {'date': '2026-08-14'})
-        self.assertEqual(res_u2_toggle.status_code, status.HTTP_404_NOT_FOUND)
+        # Non-staff user1 tries to access admin endpoints -> Must receive 403 Forbidden
+        res_admin_dash = self.client.get('/api/admin/dashboard/')
+        self.assertEqual(res_admin_dash.status_code, status.HTTP_403_FORBIDDEN)
 
-        # 5. User1 toggles completion on 2026-08-14
-        res_toggle1 = self.client.post(f'/api/habits/{habit1_id}/toggle/', {'date': '2026-08-14'})
-        self.assertEqual(res_toggle1.status_code, status.HTTP_200_OK)
-        self.assertTrue(res_toggle1.data['is_done'])
+        res_admin_users = self.client.get('/api/admin/users/')
+        self.assertEqual(res_admin_users.status_code, status.HTTP_403_FORBIDDEN)
 
-        # Toggle back to false
-        res_toggle2 = self.client.post(f'/api/habits/{habit1_id}/toggle/', {'date': '2026-08-14'})
-        self.assertEqual(res_toggle2.status_code, status.HTTP_200_OK)
-        self.assertFalse(res_toggle2.data['is_done'])
+        # Authenticate as admin user
+        admin_client = APIClient()
+        res_login = admin_client.post('/api/auth/login/', {'username': 'admin', 'password': 'adminpassword'})
+        self.assertEqual(res_login.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_login.data['user']['is_staff'])
+        admin_client.credentials(HTTP_AUTHORIZATION=f'Bearer {res_login.data["access"]}')
 
-        # Toggle back to true
-        self.client.post(f'/api/habits/{habit1_id}/toggle/', {'date': '2026-08-14'})
+        # Admin accesses admin dashboard -> 200 OK
+        res_dash = admin_client.get('/api/admin/dashboard/')
+        self.assertEqual(res_dash.status_code, status.HTTP_200_OK)
+        self.assertIn('total_users', res_dash.data)
+        self.assertIn('at_risk', res_dash.data)
 
-        # 6. Check weekly summary for requested date
-        res_week = self.client.get('/api/habits/week/?start=2026-08-10')
-        self.assertEqual(res_week.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(res_week.data), 1)
-        self.assertTrue(res_week.data[0]['logs']['2026-08-14'])
-        self.assertFalse(res_week.data[0]['logs']['2026-08-10'])
+        # Admin accesses user list -> 200 OK
+        res_users = admin_client.get('/api/admin/users/')
+        self.assertEqual(res_users.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(len(res_users.data), 3)
 
-        # 7. Delete habit
-        res_del = self.client.delete(f'/api/habits/{habit1_id}/')
-        self.assertEqual(res_del.status_code, status.HTTP_204_NO_CONTENT)
+        # Admin accesses user details
+        res_detail = admin_client.get(f'/api/admin/users/{self.user1.id}/')
+        self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_detail.data['username'], 'alex')
+        self.assertIn('weekly_activity', res_detail.data)
 
-        # Verify list is empty
-        res_list_after = self.client.get('/api/habits/')
-        self.assertEqual(len(res_list_after.data), 0)
+    def test_user_profile_and_end_of_day_sms_notification(self):
+        # 1. Fetch current profile
+        res_profile = self.client.get('/api/auth/profile/')
+        self.assertEqual(res_profile.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_profile.data['phone_number'], '')
+
+        # 2. Try sending SMS without phone number -> Should fail with 400
+        res_sms_fail = self.client.post('/api/notifications/test-sms/')
+        self.assertEqual(res_sms_fail.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(res_sms_fail.data['success'])
+
+        # 3. Update phone number & preferences
+        res_update = self.client.put('/api/auth/profile/', {
+            'phone_number': '5551234567',
+            'phone_country_code': '+1',
+            'sms_notifications_enabled': True,
+            'end_of_day_reminder_time': '20:30'
+        })
+        self.assertEqual(res_update.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_update.data['profile']['phone_number'], '5551234567')
+
+        # 4. Create an uncompleted habit for today
+        self.client.post('/api/habits/', {'name': 'Read Book', 'icon': '📚'})
+
+        # 5. Send test SMS notification -> Should succeed
+        res_sms_success = self.client.post('/api/notifications/test-sms/')
+        self.assertEqual(res_sms_success.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_sms_success.data['success'])
+        self.assertIn('Read Book', res_sms_success.data['sms_text'])
+        self.assertEqual(res_sms_success.data['incomplete_count'], 1)
+

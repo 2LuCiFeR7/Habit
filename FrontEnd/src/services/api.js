@@ -26,7 +26,6 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response && error.response.status === 401) {
-      // Clear token if invalid or expired
       localStorage.removeItem('habitflow_token');
       localStorage.removeItem('habitflow_user');
     }
@@ -78,8 +77,20 @@ export const habitService = {
     return response.data;
   },
 
-  createHabit: async (name) => {
-    const response = await api.post('/habits/', { name });
+  getTodayReminders: async () => {
+    const response = await api.get('/habits/reminders/today/');
+    return response.data;
+  },
+
+  createHabit: async (habitData) => {
+    // habitData can be string or object
+    const payload = typeof habitData === 'string' ? { name: habitData } : habitData;
+    const response = await api.post('/habits/', payload);
+    return response.data;
+  },
+
+  updateHabit: async (id, habitData) => {
+    const response = await api.patch(`/habits/${id}/`, habitData);
     return response.data;
   },
 
@@ -90,6 +101,23 @@ export const habitService = {
 
   toggleHabitLog: async (habitId, dateStr) => {
     const response = await api.post(`/habits/${habitId}/toggle/`, { date: dateStr });
+    return response.data;
+  },
+};
+
+export const adminService = {
+  getDashboardStats: async () => {
+    const response = await api.get('/admin/dashboard/');
+    return response.data;
+  },
+
+  getUsers: async () => {
+    const response = await api.get('/admin/users/');
+    return response.data;
+  },
+
+  getUserDetail: async (userId) => {
+    const response = await api.get(`/admin/users/${userId}/`);
     return response.data;
   },
 };
